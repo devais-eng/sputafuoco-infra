@@ -237,6 +237,14 @@ It fetches the clone, reads `arc/values-*.yaml` at the resolved commit with `git
 
 The node has one clone of this repository, `~/sputafuoco-infra` of the `devais` user, which fetches through a read-only deploy key (`~/.ssh/sputafuoco_infra_deploy`, SSH host alias `github-sputafuoco-infra`). It is the only place to run the repository's scripts from: `git pull` first, then run them from the clone. Do not keep copies of repository files elsewhere on the node; they drift from `main` and can roll the cluster back. Files that must never be committed (`monitoring/values.private.yaml`, `monitoring/grafana-admin-password`) live inside the clone, where `.gitignore` excludes them.
 
+### Cluster access from the node
+
+The `devais` user has a **read-only** kubeconfig in `~/.kube/config`: a ServiceAccount bound to Kubernetes' built-in `view` ClusterRole (`access/devais-readonly.yaml`). It can list and watch most resources and read pod logs, so `k9s-arc`, `kubectl --kubeconfig ~/.kube/config get …` and `monitoring/verify.py` work without `sudo`. It cannot change anything, read Secrets, `exec` into pods or port-forward. Every change goes through `sudo` and the k3s admin kubeconfig: `sudo k3s kubectl …`, `sudo helm --kubeconfig /etc/rancher/k3s/k3s.yaml …`, or the repository scripts, which ask for the password once.
+
+Do not copy `/etc/rancher/k3s/k3s.yaml` into a home directory. Cluster-admin can start a privileged pod that mounts the host, so a copy readable by a user is passwordless root on the node; k3s also rotates that certificate, and a copy silently expires.
+
+Install or rotate the read-only kubeconfig with `scripts/install-readonly-access.sh`, as `devais`, from the clone. It checks the new credentials (can list pods and read logs; cannot create or delete pods, read Secrets or exec) before replacing `~/.kube/config`, and shreds the previous file. To revoke the token, `sudo k3s kubectl -n kube-system delete secret devais-readonly-token`; to rotate it, delete the Secret and run the script again.
+
 The values preserve SSD workspace/Docker volumes and the 6+1 limits. The script does not prepare disks or install the storage provisioner: complete [SSD storage for runners](#5a-ssd-storage-for-runners) first on a fresh node. If the provisioner manifest changes, apply it separately before updating the scale sets. Existing runner pods keep their old volumes until they terminate; the updated template applies to new pods.
 
 ### Changing a scale set's labels or name
