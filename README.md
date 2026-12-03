@@ -226,11 +226,16 @@ Dedicated Prometheus and Grafana monitor node/pod pressure, filesystem capacity,
 ### Applying changes to the scale sets
 
 ```bash
-scripts/upgrade-scale-sets.sh            # values from the current commit of main
+cd ~/sputafuoco-infra
+scripts/upgrade-scale-sets.sh            # values from the current commit of origin/main
 scripts/upgrade-scale-sets.sh <ref>      # or from a branch, tag or commit SHA
 ```
 
-It reads `arc/values-*.yaml` from GitHub at a pinned commit, so the node needs no checkout, runs `helm upgrade` on both scale sets and prints the image each one runs. It asks for the sudo password once.
+It fetches the clone, reads `arc/values-*.yaml` at the resolved commit with `git show` (the working tree is not changed), runs `helm upgrade` on both scale sets and prints the image each one runs. It asks for the sudo password once.
+
+### The repository on the node
+
+The node has one clone of this repository, `~/sputafuoco-infra` of the `devais` user, which fetches through a read-only deploy key (`~/.ssh/sputafuoco_infra_deploy`, SSH host alias `github-sputafuoco-infra`). It is the only place to run the repository's scripts from: `git pull` first, then run them from the clone. Do not keep copies of repository files elsewhere on the node; they drift from `main` and can roll the cluster back. Files that must never be committed (`monitoring/values.private.yaml`, `monitoring/grafana-admin-password`) live inside the clone, where `.gitignore` excludes them.
 
 The values preserve SSD workspace/Docker volumes and the 6+1 limits. The script does not prepare disks or install the storage provisioner: complete [SSD storage for runners](#5a-ssd-storage-for-runners) first on a fresh node. If the provisioner manifest changes, apply it separately before updating the scale sets. Existing runner pods keep their old volumes until they terminate; the updated template applies to new pods.
 

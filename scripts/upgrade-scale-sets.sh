@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Applies arc/values-*.yaml from this repository to the runner scale sets, with helm upgrade.
 #
-# Usage (on the k3s node, as a sudoer):
+# Usage (on the k3s node, as a sudoer, from the repository clone):
 #   scripts/upgrade-scale-sets.sh [<git ref>]
 #
-# The values are read from GitHub at a pinned commit, so the node needs no checkout.
-# Without an argument the script resolves the current commit of main; a branch, tag or
+# The values are read from the clone this script lives in, at a pinned commit: the script
+# fetches origin first and reads the files with git show, so the working tree is never
+# changed. Without an argument it uses the current commit of origin/main; a branch, tag or
 # commit SHA can be passed instead. Labels and names cannot change with an upgrade: for
 # those, uninstall and reinstall the scale set (see README).
 set -euo pipefail
 
-REPO=devais-eng/sputafuoco-infra
 CHART=oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
 CHART_VERSION=0.15.1
 NAMESPACE=arc-runners
@@ -18,22 +18,23 @@ KUBECONFIG_PATH=/etc/rancher/k3s/k3s.yaml
 # The legacy SSD pool is retained in arc/ but is not deployed.
 SCALE_SETS=(sputafuoco-arc-gpu sputafuoco-arc-tmpfs)
 
+repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+git -C "$repo" fetch --quiet --tags origin
+
 ref=${1:-main}
-sha=$(git ls-remote "https://github.com/$REPO.git" "$ref" "refs/heads/$ref" "refs/tags/$ref" 2>/dev/null | awk 'NR==1{print $1}')
-if [ -z "$sha" ]; then
-  # Not a branch or tag name: accept it as a commit SHA.
-  [[ $ref =~ ^[0-9a-f]{7,40}$ ]] || { echo "Unknown ref: $ref" >&2; exit 1; }
-  sha=$ref
-fi
-raw="https://raw.githubusercontent.com/$REPO/$sha/arc"
-echo "Applying $REPO@$sha"
+sha=""
+for candidate in "refs/remotes/origin/$ref" "refs/tags/$ref" "$ref"; do
+  if sha=$(git -C "$repo" rev-parse --verify --quiet "$candidate^{commit}"); then break; fi
+done
+[ -n "$sha" ] || { echo "Unknown ref: $ref" >&2; exit 1; }
+echo "Applying $(git -C "$repo" log -1 --format='%h %s' "$sha")"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# Download and sanity-check every values file before touching the cluster.
+# Extract and sanity-check every values file before touching the cluster.
 for set in "${SCALE_SETS[@]}"; do
-  curl -fsSL --retry 3 -o "$tmp/$set.yaml" "$raw/values-$set.yaml"
+  git -C "$repo" show "$sha:arc/values-$set.yaml" > "$tmp/$set.yaml"
   grep -q "^runnerScaleSetName: $set$" "$tmp/$set.yaml" \
     || { echo "values-$set.yaml at $sha does not define scale set $set" >&2; exit 1; }
 done
