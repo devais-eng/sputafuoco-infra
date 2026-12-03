@@ -1,0 +1,35 @@
+# Read-only cluster access for the devais user on sputafuoco.
+#
+# Bound to Kubernetes' built-in "view" ClusterRole: get/list/watch on most resources and
+# pod logs, but no Secrets, no exec/port-forward and no writes. Changes to the cluster go
+# through sudo and the k3s admin kubeconfig (/etc/rancher/k3s/k3s.yaml).
+# Installed by scripts/install-readonly-access.sh, which writes ~/.kube/config.
+# To revoke or rotate the token, delete the Secret and run the script again.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: devais-readonly
+  namespace: kube-system
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: devais-readonly-token
+  namespace: kube-system
+  annotations:
+    kubernetes.io/service-account.name: devais-readonly
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: devais-readonly-view
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - kind: ServiceAccount
+    name: devais-readonly
+    namespace: kube-system

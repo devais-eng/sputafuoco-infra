@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# Run on sputafuoco as devais. Does not alter runner scale-set values.
+# Run on sputafuoco as devais, from the repository clone. Does not alter runner scale-set values.
+# Cluster changes go through sudo with the k3s admin kubeconfig; ~/.kube/config is read-only.
 set -euo pipefail
 cd "$(dirname "$0")"
 [[ -f values.private.yaml ]] || { echo "Create ignored values.private.yaml with the private Grafana hostname first" >&2; exit 1; }
-export KUBECONFIG=${KUBECONFIG:-$HOME/.kube/config}
+ADMIN_KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+kubectl() { sudo k3s kubectl --kubeconfig "$ADMIN_KUBECONFIG" "$@"; }
+# Pulling a chart needs no cluster access: keep the downloaded files owned by the user.
+helm() { if [[ $1 == pull ]]; then command helm "$@"; else sudo helm --kubeconfig "$ADMIN_KUBECONFIG" "$@"; fi; }
 [[ $(hostname) == sputafuoco ]] || { echo 'Expected sputafuoco'; exit 1; }
 for tool in helm kubectl python3; do command -v "$tool" >/dev/null; done
 umask 077
+sudo -v   # ask for the password once, up front
 helm pull oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack --version 92.21.2
 helm pull oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller --version 0.15.1
 kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
