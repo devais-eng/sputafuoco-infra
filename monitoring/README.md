@@ -3,7 +3,7 @@
 Dedicated kube-prometheus-stack 92.21.2 in namespace `monitoring`, with Prometheus, Grafana, Alertmanager, node-exporter and kube-state-metrics. ARC controller 0.15.1 exposes native Prometheus metrics; an OpenTelemetry collector is not required.
 
 Grafana: http://<PRIVATE_GRAFANA_HOSTNAME>:3000/d/sputafuoco-ci
-Login: `admin`. Initial password on sputafuoco: `cat ~/ci-monitoring/grafana-admin-password`. Credentials are excluded from Git. Change the password through Grafana after login; the bootstrap file then no longer reflects the changed password.
+Login: `admin`. Initial password on sputafuoco: `cat ~/sputafuoco-infra/monitoring/grafana-admin-password`. Credentials are excluded from Git. Change the password through Grafana after login; the bootstrap file then no longer reflects the changed password.
 
 Access uses Tailscale Serve HTTP over the encrypted tailnet. Nothing listens publicly on port 3000; a Kubernetes host-network proxy listens on 127.0.0.1:13000 only. Tailnet ACLs and Grafana login control access. Enable on the host:
 
@@ -15,7 +15,7 @@ Disable only this endpoint with `sudo tailscale serve --http=3000 off`.
 
 ## Installation and updates
 
-Copy this directory to `~/ci-monitoring` on sputafuoco and run `bash install.sh`. Requires existing k3s credentials, Helm, Python3, the SSD migration and the existing ARC controller release `arc`. The preparation job validates `/srv/data` is `/dev/md1p1` before creating monitoring directories. No partitions or runner scale sets are changed. The existing `upgrade-scale-sets.sh` continues to manage only runners.
+On sputafuoco, update the repository clone and run the installer from it: `cd ~/sputafuoco-infra && git pull && bash monitoring/install.sh`. The private values file and the Grafana bootstrap password live in `~/sputafuoco-infra/monitoring/`, ignored by Git. Requires existing k3s credentials, Helm, Python3, the SSD migration and the existing ARC controller release `arc`. The preparation job validates `/srv/data` is `/dev/md1p1` before creating monitoring directories. No partitions or runner scale sets are changed. The existing `upgrade-scale-sets.sh` continues to manage only runners.
 
 Persistent local volumes on HDD at `/srv/data/monitoring/{prometheus,grafana,alertmanager}` use Retain reclaim policy. Requested capacities (10/2/1 GiB) are scheduling declarations, not filesystem quotas. Prometheus retention is 7 days or approximately 5 GB of retained blocks, whichever comes first; WAL and head data use additional space. Scrape interval is 30 seconds. Grafana uses SQLite WAL and a 20-minute startup allowance for first-install migrations on busy HDDs. Node-exporter binds the node LAN address, not all host interfaces. Memory limits: Prometheus 2 GiB, Grafana 512 MiB, operator 256 MiB and smaller exporter limits.
 
@@ -39,7 +39,7 @@ Uninstalling the Helm release leaves retained local data and custom manifests. D
 
 References: [ARC metrics](https://docs.github.com/en/actions/how-tos/manage-runners/use-actions-runner-controller/deploy-runner-scale-sets#enabling-metrics), [Grafana configuration](https://grafana.com/docs/grafana/latest/setup-grafana/configure-grafana/), [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve).
 
-Run `KUBECONFIG=~/.kube/config python3 ~/ci-monitoring/verify.py` on the node after at least two scrape cycles. It validates required scrape targets, all dashboard queries and the provisioned Grafana dashboard. Interactive use prompts for the current admin password; noninteractive bootstrap verification uses the initial password file. `GRAFANA_PASSWORD` can supply a current password via the environment.
+Run `KUBECONFIG=~/.kube/config python3 ~/sputafuoco-infra/monitoring/verify.py` on the node after at least two scrape cycles. It validates required scrape targets, all dashboard queries and the provisioned Grafana dashboard. Interactive use prompts for the current admin password; noninteractive bootstrap verification uses the initial password file. `GRAFANA_PASSWORD` can supply a current password via the environment.
 
 Disk legends distinguish the Kingston SSD (sda), WD HDD #1 (sdb) and WD HDD #2 (sdc), and identify the system RAID, data RAID and runner SSD filesystem. Node-level dashboard queries remove exporter pod identity so an exporter restart does not split history into duplicate legend entries. Live runner file churn and scan timeouts can skip collection cycles; consult the freshness and success panels before interpreting cached per-runner usage.
 
