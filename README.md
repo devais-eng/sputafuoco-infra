@@ -268,6 +268,17 @@ The repository setup action must explicitly opt into this path, disable GitHub c
 
 The cache survives pod deletion and has no enforced size quota. Monitor `du -sh /srv/runner-ssd/ci-cache/uv` and free space on `/srv/runner-ssd`. Maintenance should use the same uv version's cache commands during an idle window; do not delete cache internals manually or run per-job pruning. To roll back, restore the preceding Helm revisions; leave the HDD directory in place until no pod uses it.
 
+### Automatic uv cache maintenance
+
+uv never evicts old package versions, so the shared cache grows with every lockfile update (it reached 35 GiB of the 60 GiB SSD partition). The `uv-cache-maintenance` CronJob in `uv-cache/uv-cache-maintenance.yaml` runs every night at 03:00 Europe/Rome as UID 1001, with the uv version pinned by sallo's `setup-toolchain` action. Below 20 GiB (`LIMIT_GIB`) it runs `uv cache prune`; at or above it, `uv cache clean` empties the cache and the following jobs repopulate it. uv then fails to remove the mount point itself; the job accepts that error only when the directory is empty, which keeps the path the runner pods mount. Both commands honour uv's in-use checks and wait for running uv processes; the job gives up after one hour. Keep the image tag in step with the CI's uv version.
+
+```bash
+sudo k3s kubectl apply -f uv-cache/uv-cache-maintenance.yaml
+# Run it once now, then read its output
+sudo k3s kubectl -n arc-runners create job --from=cronjob/uv-cache-maintenance uv-cache-maintenance-manual
+sudo k3s kubectl -n arc-runners logs -f job/uv-cache-maintenance-manual
+```
+
 ### SSD cache migration
 
 Run `sudo bash scripts/prepare-ci-ssd-caches.sh --check` then `--apply` on sputafuoco. This preserves the HDD originals, copies the shared uv cache to the mounted SSD, and creates a fresh registry cache. Keep at least 20 GiB free for ephemeral Docker volumes. The previous `prepare-uv-cache.sh` is only for the original HDD setup.

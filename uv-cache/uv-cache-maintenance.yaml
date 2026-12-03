@@ -1,0 +1,76 @@
+# Nightly maintenance of the shared uv cache at /srv/runner-ssd/ci-cache/uv.
+#
+# uv never evicts old package versions, so the shared cache grows with every lockfile
+# update. Below the threshold the job only runs `uv cache prune` (unreachable entries);
+# above it, `uv cache clean` empties the cache and the next jobs repopulate it.
+# Both commands come from the uv version pinned by the CI (setup-toolchain) and honour
+# uv's in-use checks: they wait for running uv processes instead of deleting under them.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: uv-cache-maintenance
+  namespace: arc-runners
+spec:
+  schedule: "0 3 * * *"
+  timeZone: Europe/Rome
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      # Give up if uv waits too long for jobs that hold the cache.
+      activeDeadlineSeconds: 3600
+      template:
+        spec:
+          restartPolicy: Never
+          nodeSelector: {kubernetes.io/hostname: sputafuoco}
+          automountServiceAccountToken: false
+          securityContext:
+            runAsUser: 1001
+            runAsGroup: 1001
+            runAsNonRoot: true
+          containers:
+            - name: uv
+              # Keep in step with the uv version pinned in sallo's setup-toolchain action.
+              image: ghcr.io/astral-sh/uv:0.11.2-alpine
+              command: [nice, '-n', '19', /bin/sh, -ec]
+              args:
+                - |
+                  limit_gib=${LIMIT_GIB:?}
+                  used_kib=$(du -sk /cache | cut -f1)
+                  used_gib=$((used_kib / 1024 / 1024))
+                  echo "uv cache: ${used_gib} GiB, threshold ${limit_gib} GiB"
+                  if [ "$used_gib" -ge "$limit_gib" ]; then
+                    # uv removes every entry, then fails to remove /cache itself because
+                    # it is a mount point. Keeping the directory is intended: runner pods
+                    # mount it with type Directory. Fail only if entries remain.
+                    if ! uv cache clean; then
+                      [ -z "$(ls -A /cache)" ] || { echo "uv cache clean left entries behind" >&2; exit 1; }
+                      echo "Cache emptied; mount point kept"
+                    fi
+                  else
+                    uv cache prune
+                  fi
+                  echo "uv cache after maintenance: $(du -sh /cache | cut -f1)"
+              env:
+                - {name: LIMIT_GIB, value: "20"}
+                - {name: UV_CACHE_DIR, value: /cache}
+                - {name: UV_NO_CONFIG, value: "1"}
+                - {name: HOME, value: /tmp}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+                seccompProfile: {type: RuntimeDefault}
+              resources:
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {cpu: 500m, memory: 256Mi}
+              volumeMounts:
+                - {name: uv-cache, mountPath: /cache}
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - name: uv-cache
+              hostPath: {path: /srv/runner-ssd/ci-cache/uv, type: Directory}
+            - name: tmp
+              emptyDir: {}
