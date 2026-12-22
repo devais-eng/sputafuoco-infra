@@ -35,14 +35,15 @@ Grafana has a 1536 MiB memory limit to avoid repeated SSD reads caused by cache 
 
 | Data | Path |
 |---|---|
-| k3s state (SQLite) and system images (containerd) | `/var/lib/rancher/k3s` (root filesystem) |
+| k3s datastore (SQLite, `server/db`) | `/srv/runner-ssd/k3s-server-db`, bind-mounted over `/var/lib/rancher/k3s/server/db` (see [k3s datastore on SSD](#k3s-datastore-on-ssd)) |
+| Other k3s state and system images (containerd) | `/var/lib/rancher/k3s` (root filesystem) |
 | Active CPU workspace | 4 GiB tmpfs per pod |
 | DinD `/var/lib/docker` and suspended SSD/GPU workspaces | `/srv/runner-ssd` (`/dev/sda3`, ext4, mounted by UUID) |
 | Remaining pod `emptyDir` volumes: dind socket and externals | `/srv/data/kubelet` |
 | Pull-through cache | `/srv/runner-ssd/ci-cache/registry` |
 | .NET crash reports | `/srv/data/ci-cache/dotnet-crash` |
 
-The workspace and Docker volumes are **generic ephemeral volumes**: each pod owns fresh PVCs, and deletion of the pod triggers PVC garbage collection and the provisioner's `Delete` reclaim policy. Cleanup is asynchronous and waits for the pod to terminate; monitor stuck pods/PVs rather than deleting their data manually. The requests of 4 GiB for workspace and 3 GiB for Docker are **not enforced quotas** with local-path-provisioner. The SSD is not RAID-backed; it holds disposable job data.
+The workspace and Docker volumes are **generic ephemeral volumes**: each pod owns fresh PVCs, and deletion of the pod triggers PVC garbage collection and the provisioner's `Delete` reclaim policy. Cleanup is asynchronous and waits for the pod to terminate; monitor stuck pods/PVs rather than deleting their data manually. The requests of 4 GiB for workspace and 3 GiB for Docker are **not enforced quotas** with local-path-provisioner. The SSD is not RAID-backed; apart from the k3s datastore, it holds disposable job data.
 
 ## Install from scratch
 
@@ -246,6 +247,15 @@ Do not copy `/etc/rancher/k3s/k3s.yaml` into a home directory. Cluster-admin can
 Install or rotate the read-only kubeconfig with `scripts/install-readonly-access.sh`, as `devais`, from the clone. It checks the new credentials (can list pods and read logs; cannot create or delete pods, read Secrets or exec) before replacing `~/.kube/config`, and shreds the previous file. To revoke the token, `sudo k3s kubectl -n kube-system delete secret devais-readonly-token`; to rotate it, delete the Secret and run the script again.
 
 The values preserve SSD workspace/Docker volumes and the 6+1 limits. The script does not prepare disks or install the storage provisioner: complete [SSD storage for runners](#5a-ssd-storage-for-runners) first on a fresh node. If the provisioner manifest changes, apply it separately before updating the scale sets. Existing runner pods keep their old volumes until they terminate; the updated template applies to new pods.
+
+### k3s datastore on SSD
+
+k3s keeps the cluster state in SQLite through kine. On the root filesystem it sat on `md0`, whose RAID1 mirror includes the two HDDs that also carry `/srv/data`: under CI load every fsync waited for them, kine's compaction took 10+ seconds and k3s exited with `Transaction commit failed: sql: transaction has already been committed or rolled back` (80 restarts in 38 days). `scripts/move-k3s-datastore-to-ssd.sh` moved `server/db` to `/srv/runner-ssd/k3s-server-db` and bind-mounts it back in place from `/etc/fstab`. It also installed:
+
+- `/etc/systemd/system/k3s.service.d/10-datastore-ssd.conf`: `RequiresMountsFor=/var/lib/rancher/k3s/server/db`, so k3s never starts without the SSD (mounted with `nofail`); an empty `server/db` would bootstrap a brand-new cluster. It also sets `KINE_COMPACT_INTERVAL=1m` (default 5m) so each compaction is small.
+- `/etc/rancher/k3s/config.yaml.d/10-datastore-writes.yaml`: `event-ttl=15m` (default 1h) for the API server, to reduce datastore writes.
+
+The datastore is not RAID-backed any more: the SSD's free space now matters to k3s too. The script refuses to run twice and restores the previous configuration if any step fails after stopping k3s. To roll back by hand: `sudo systemctl stop k3s && sudo umount /var/lib/rancher/k3s/server/db`, remove the `k3s-server-db` line from `/etc/fstab` and the two files above, then `sudo systemctl daemon-reload && sudo systemctl start k3s`; k3s resumes on the pre-migration files still on the root filesystem, losing later changes. The migration backup is in `/srv/data/backups/`.
 
 ### Changing a scale set's labels or name
 
